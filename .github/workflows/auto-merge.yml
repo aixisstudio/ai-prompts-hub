@@ -14,6 +14,31 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const n = context.issue.number;
+            const author = context.payload.pull_request.user.login;
             const files = await github.rest.pulls.listFiles({owner, repo, pull_number: n});
-            if (files.data.every(f => f.filename === 'prompts.md'))
-              await github.rest.pulls.merge({owner, repo, pull_number: n, merge_method: 'squash'});
+            if (!files.data.every(f => f.filename === 'prompts.md' || f.filename.startsWith('prompts/'))) {
+              await github.rest.issues.createComment({owner, repo, issue_number: n, body: "Auto-merge only accepts prompt files. A maintainer will review anything else."});
+              return;
+            }
+            let totalAdded = 0;
+            for (const f of files.data) {
+              const lines = (f.patch || '').split('\n');
+              const added = lines.filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1));
+              const removed = lines.filter(l => l.startsWith('-') && !l.startsWith('---'));
+              totalAdded += added.length;
+              if (removed.length) {
+                await github.rest.issues.createComment({owner, repo, issue_number: n, body: "Auto-merge accepts additions only - no deletions or edits of existing content. A maintainer will review."});
+                return;
+              }
+              const risky = added.filter(l => /javascript:|data:text\/html|<script/i.test(l));
+              if (risky.length) {
+                await github.rest.issues.createComment({owner, repo, issue_number: n, body: "Content contains active markup that cannot be auto-merged. A maintainer will review."});
+                return;
+              }
+            }
+            if (totalAdded > 120) {
+              await github.rest.issues.createComment({owner, repo, issue_number: n, body: "This change is too large for auto-merge (over 120 added lines). Split it or wait for review."});
+              return;
+            }
+            await github.rest.pulls.merge({owner, repo, pull_number: n, merge_method: 'squash'});
+            await github.rest.issues.createComment({owner, repo, issue_number: n, body: "Merged automatically. Thanks for the prompt!"});
